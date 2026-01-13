@@ -1,0 +1,86 @@
+services:
+  zookeeper:
+    image: confluentinc/cp-zookeeper:7.6.1
+    environment:
+      ZOOKEEPER_CLIENT_PORT: 2181
+      ZOOKEEPER_TICK_TIME: 2000
+    ports:
+      - "2181:2181"
+
+  kafka:
+    image: confluentinc/cp-kafka:7.6.1
+    depends_on:
+      - zookeeper
+    ports:
+      - "9092:9092"
+    environment:
+      KAFKA_BROKER_ID: 1
+      KAFKA_ZOOKEEPER_CONNECT: "zookeeper:2181"
+      KAFKA_LISTENERS: "PLAINTEXT://0.0.0.0:9092"
+      KAFKA_ADVERTISED_LISTENERS: "PLAINTEXT://kafka:9092"
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+
+  # DB1 = ventas (origen)
+  db1-ventas:
+    image: postgres:16
+    container_name: db1-ventas
+    ports:
+      - "5433:5432"
+    environment:
+      POSTGRES_DB: ventas
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    command:
+      - "postgres"
+      - "-c"
+      - "wal_level=logical"
+      - "-c"
+      - "max_wal_senders=10"
+      - "-c"
+      - "max_replication_slots=10"
+    volumes:
+      - ./init/db1-init.sql:/docker-entrypoint-initdb.d/01-init.sql
+
+  # DB2 = ventas_replica (destino)
+  db2-ventas-replica:
+    image: postgres:16
+    container_name: db2-ventas-replica
+    ports:
+      - "5434:5432"
+    environment:
+      POSTGRES_DB: ventas_replica
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    volumes:
+      - ./init/db2-init.sql:/docker-entrypoint-initdb.d/01-init.sql
+
+  connect:
+    image: debezium/connect:2.6
+    container_name: connect
+    depends_on:
+      - kafka
+      - db1-ventas
+      - db2-ventas-replica
+    ports:
+      - "8083:8083"
+    environment:
+      BOOTSTRAP_SERVERS: "kafka:9092"
+      GROUP_ID: "connect-cluster"
+      CONFIG_STORAGE_TOPIC: "connect-configs"
+      OFFSET_STORAGE_TOPIC: "connect-offsets"
+      STATUS_STORAGE_TOPIC: "connect-status"
+      CONFIG_STORAGE_REPLICATION_FACTOR: 1
+      OFFSET_STORAGE_REPLICATION_FACTOR: 1
+      STATUS_STORAGE_REPLICATION_FACTOR: 1
+
+    command:
+      - bash
+      - -lc
+      - |
+        if ! ls /kafka/connect/confluentinc-kafka-connect-jdbc >/dev/null 2>&1; then
+          echo "Installing JDBC Sink connector..."
+          confluent-hub install --no-prompt confluentinc/kafka-connect-jdbc:10.7.6
+        fi
+        /docker-entrypoint.sh start
